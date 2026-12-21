@@ -1,0 +1,66 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Copy the web app into the Android project
+        run: npx cap sync android
+
+      - name: Make a signing key for this build
+        run: |
+          echo "KEYSTORE_PASSWORD=$(openssl rand -hex 16)" >> "$GITHUB_ENV"
+
+      - name: Build the signed APK
+        working-directory: android
+        run: |
+          keytool -genkeypair -keystore app/expenses-release.jks -storetype PKCS12 \
+            -alias expenses -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass "$KEYSTORE_PASSWORD" -keypass "$KEYSTORE_PASSWORD" \
+            -dname "CN=Expenses, O=Adi, C=IN"
+          ./gradlew --no-daemon assembleRelease
+
+      - name: Name the APK
+        run: |
+          cp android/app/build/outputs/apk/release/app-release.apk expenses.apk
+          ls -la expenses.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: expenses-apk
+          path: expenses.apk
+
+      - name: Publish a release with the APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v1.0.${{ github.run_number }}" expenses.apk \
+            --title "Expenses 1.0.${{ github.run_number }}" \
+            --notes "Install expenses.apk on an Android phone." \
+            --latest

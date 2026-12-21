@@ -1,0 +1,9 @@
+{
+  "appId": "in.adi.expenses",
+  "appName": "Expenses",
+  "webDir": "www",
+  "backgroundColor": "#0c1316",
+  "android": {
+    "allowMixedContent": false
+  }
+}
