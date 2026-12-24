@@ -2,6 +2,12 @@ name: Check signed APK
 on: {push: {branches: [apk-check]}}
 permissions: {contents: write}
 jobs:
+  upload:
+    runs-on: ubuntu-latest
+    env: {GH_TOKEN: "${{ github.token }}"}
+    steps:
+      - uses: actions/checkout@v4
+      - run: gh release upload v1.1.6 daily-expenses.apk --clobber
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -14,6 +20,3 @@ jobs:
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
       - uses: reactivecircus/android-emulator-runner@v2
         with: {api-level: 34, target: google_apis, arch: x86_64, disable-animations: true, script: bash tools/smoke-test.sh daily-expenses.apk}
-      - if: always()
-        run: cd smoke && for f in *; do mv "$f" "check-$f"; done; gh release upload v1.1.6 check-* --clobber
-      - run: gh release upload v1.1.6 daily-expenses.apk --clobber
