@@ -76,7 +76,7 @@ jobs:
           target: google_apis
           arch: x86_64
           disable-animations: true
-          script: bash tools/smoke-test.sh
+          script: bash tools/smoke-test.sh daily-expenses-unreleased.apk
 
       - name: Keep the screenshots with the draft
         if: always()
