@@ -1,0 +1,19 @@
+name: Check signed APK
+on: {push: {branches: [apk-check]}}
+permissions: {contents: write}
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env: {GH_TOKEN: "${{ github.token }}"}
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          id=$(gh api repos/$GITHUB_REPOSITORY/releases/495609587/assets --jq '.[]|select(.name=="daily-expenses.apk").id')
+          gh api -H "Accept: application/octet-stream" repos/$GITHUB_REPOSITORY/releases/assets/$id > app.apk
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with: {api-level: 34, target: google_apis, arch: x86_64, disable-animations: true, script: bash tools/smoke-test.sh app.apk}
+      - if: always()
+        run: cd smoke && for f in *; do mv "$f" "check-$f"; done; gh release upload v1.1.6 check-* --clobber
