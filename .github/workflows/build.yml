@@ -2,7 +2,7 @@ name: Build Android APK
 
 on:
   push:
-    branches: [main]
+    branches: [main, android-latest]
   workflow_dispatch:
 
 permissions:
@@ -35,11 +35,11 @@ jobs:
       - name: Copy the web app into the Android project
         run: npx cap sync android
 
-      - name: Make a signing key for this build
+      - name: Make a temporary signing key for this build
         run: |
           echo "KEYSTORE_PASSWORD=$(openssl rand -hex 16)" >> "$GITHUB_ENV"
 
-      - name: Build the signed APK
+      - name: Build the APK
         working-directory: android
         run: |
           keytool -genkeypair -keystore app/expenses-release.jks -storetype PKCS12 \
@@ -50,19 +50,36 @@ jobs:
 
       - name: Name the APK
         run: |
-          cp android/app/build/outputs/apk/release/app-release.apk expenses.apk
-          ls -la expenses.apk
+          cp android/app/build/outputs/apk/release/app-release.apk daily-expenses-unreleased.apk
+          ls -la daily-expenses-unreleased.apk
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: expenses-apk
-          path: expenses.apk
-
-      - name: Publish a release with the APK
+      # Kept as a draft: this APK has a temporary signature. It is signed with the
+      # app's permanent key before the release is published (see README).
+      - name: Save the APK in a draft release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "v1.0.${{ github.run_number }}" expenses.apk \
-            --title "Expenses 1.0.${{ github.run_number }}" \
-            --notes "Install expenses.apk on an Android phone." \
-            --latest
+          gh release create "v1.1.${{ github.run_number }}" daily-expenses-unreleased.apk \
+            --target "$GITHUB_SHA" --draft \
+            --title "Daily Expenses 1.1.${{ github.run_number }}" \
+            --notes "Not signed for release yet."
+
+      - name: Turn on emulator acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+
+      - name: Install next to the old app and open it
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          script: bash tools/smoke-test.sh
+
+      - name: Keep the screenshots with the draft
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "v1.1.${{ github.run_number }}" smoke/* || true

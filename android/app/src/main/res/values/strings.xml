@@ -1,7 +1,7 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
-    <string name="app_name">Expenses</string>
-    <string name="title_activity_main">Expenses</string>
-    <string name="package_name">in.adi.expenses</string>
-    <string name="custom_url_scheme">in.adi.expenses</string>
+    <string name="app_name">Daily Expenses</string>
+    <string name="title_activity_main">Daily Expenses</string>
+    <string name="package_name">in.adi.dailyexpenses</string>
+    <string name="custom_url_scheme">in.adi.dailyexpenses</string>
 </resources>

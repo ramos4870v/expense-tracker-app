@@ -1,6 +1,6 @@
 {
-  "appId": "in.adi.expenses",
-  "appName": "Expenses",
+  "appId": "in.adi.dailyexpenses",
+  "appName": "Daily Expenses",
   "webDir": "www",
   "backgroundColor": "#0c1316",
   "android": {
