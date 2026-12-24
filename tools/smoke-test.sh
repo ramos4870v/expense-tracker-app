@@ -47,11 +47,11 @@ tap '^Restore$'; sleep 3; shot picker
 if ! tap 'expenses-backup-test'; then tap '^Show roots'; tap '^Downloads'; tap 'expenses-backup-test'; fi
 sleep 2; shot restored
 tap '^Home$'; shot home-restored
-dump; [ -n "$(find_node '₹431$')" ] && ok "entries restored" || fail "entries not restored"
+dump; [ -n "$(find_node 'total ₹431')" ] && ok "entries restored" || fail "entries not restored"
 
 adb install -r "$APK" && ok "installs over itself" || fail "update install"
 adb shell am start -W -n "$APP/in.adi.expenses.MainActivity"; sleep 6
-wait_for '₹431$' >/dev/null && ok "entries still there after update" || fail "entries lost after update"
+wait_for 'total ₹431' >/dev/null && ok "entries still there after update" || fail "entries lost after update"
 shot updated
 tap '^Say what you spent'; shot mic-permission
 tap '^(While using the app|Only this time)'; sleep 2; shot mic
