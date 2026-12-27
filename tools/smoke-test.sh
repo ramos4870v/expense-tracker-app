@@ -41,6 +41,8 @@ adb logcat -c
 adb shell am start -W -n "$APP/in.adi.expenses.MainActivity"; sleep 8; shot home
 
 tap '^Insights'
+tap '^Month report$'
+tap '^Backup and samples$'
 for i in 1 2 3 4 5 6; do dump; [ -n "$(find_node '^Restore$')" ] && break; swipe_up; done
 swipe_up; shot insights
 tap '^Restore$'; sleep 3; shot picker
