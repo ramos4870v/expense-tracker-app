@@ -312,6 +312,9 @@ button.sd:disabled{cursor:default;opacity:.4}
   <div class="hero" id="testBar" hidden style="padding:12px 16px;margin-bottom:14px;border-color:var(--mark)">
     <div class="kr"><div class="k" style="color:var(--ink)"><b>Test mode.</b> Sample October and November entries are shown. Your own entries aren't changed.</div><button class="chip back" id="testOff" type="button">Turn off</button></div>
   </div>
+  <div class="hero" id="saveBar" role="alert" hidden style="padding:12px 16px;margin-bottom:14px;border-color:var(--warn)">
+    <div class="kr"><div class="k" id="saveMsg" style="color:var(--ink)"></div><button class="chip back" id="saveBtn" type="button">OK</button></div>
+  </div>
   <section id="tHome" class="tabp" aria-label="Today">
     <div class="hero" id="spentBox">
       <div class="kr"><div class="k" id="spentLabel">Spent today</div><button class="chip back" id="toToday" type="button" hidden>Back to today</button></div>
@@ -517,6 +520,7 @@ button.sd:disabled{cursor:default;opacity:.4}
         <label class="fl" for="cdPay">Paid this card's bill? The limit comes back and your cash goes down.</label>
         <div class="inrow"><div class="money" style="flex:1"><span>₹</span><input class="f" id="cdPay" type="number" inputmode="decimal" min="0" step="0.01" placeholder="Amount paid"></div><button class="pri" id="cdPaid" type="button">Bill paid</button></div>
         <p class="hint">Don't log it as an expense too, or it counts twice.</p>
+        <div id="cdPays" style="margin:0 0 12px" hidden></div>
         <button class="ghost wide" id="cdDel" type="button">Remove this card</button>
       </div>
     </div>
@@ -601,21 +605,67 @@ function ccol(c){return "var(--c"+(CATN[c]==null?0:CATN[c])+")"}
 var wk=mon(new Date()),wkDay="";
 
 /* ---------- storage ---------- */
+/* If the phone refuses to store something, say so and keep saying so until a save works. */
+var saveBad="",damaged="";
+function put(key,val){
+  try{localStorage.setItem(key,val);if(saveBad===key){saveBad="";drawSaveBar()}return true}
+  catch(e){saveBad=key;drawSaveBar();setTimeout(function(){toast("Not saved. This phone's storage is full")},0);return false}
+}
+function drawSaveBar(){
+  var b=$("#saveBar");b.hidden=!saveBad&&!damaged;
+  $("#saveMsg").textContent=saveBad?"Your last change isn't saved, because this phone's storage is full. Back up now, free some space, then restore.":damaged;
+  $("#saveBtn").textContent=saveBad?"Back up":"OK";
+}
 function valid(i){return i&&i.id&&typeof i.date==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(i.date)&&isFinite(i.amt)&&i.amt>0}
-function save(){try{localStorage.setItem(LS,JSON.stringify({remote:remote,pending:[],synced:false}))}catch(e){}}
+/* The app can be open twice. What the other copy added or removed since this one last looked is kept, not written over. */
+var lastRaw=null,lastIds={};
+function noteSync(raw){lastRaw=raw;lastIds={};remote.forEach(function(r){lastIds[r.id]=1})}
+function takeOther(){
+  var raw=null;try{raw=localStorage.getItem(LS)}catch(e){}
+  if(raw===lastRaw||!raw)return false;
+  var o;try{o=JSON.parse(raw)}catch(e){return false}
+  var theirs=(Array.isArray(o)?o:(o&&o.remote)||[]).filter(valid),mine={},there={};
+  remote.forEach(function(r){mine[r.id]=1});theirs.forEach(function(r){there[r.id]=1});
+  remote=theirs.filter(function(r){return mine[r.id]||!lastIds[r.id]}).concat(remote.filter(function(r){return !there[r.id]&&!lastIds[r.id]}));
+  return raw;
+}
+function save(){
+  takeOther();
+  var raw=JSON.stringify({remote:remote,pending:[],synced:false});
+  if(put(LS,raw))noteSync(raw);
+}
+function pullOther(){
+  var raw=takeOther();if(raw!==false)noteSync(raw);
+  loadWallet();loadBills();loadBud();loadLearned();loadFixes();
+  if(cardEd)cardEd=cardOf(cardEd.id)||cardEd;
+  if(billEd&&billEd.b)billEd.b=bills.filter(function(b){return b.id===billEd.b.id})[0]||billEd.b;
+  render();
+}
+function rescue(raw){
+  var got=[],ids={};
+  (raw.match(/\{[^{}]*\}/g)||[]).forEach(function(x){try{var r=JSON.parse(x);if(valid(r)&&!ids[r.id]){ids[r.id]=1;got.push(r)}}catch(e){}});
+  try{localStorage.setItem(LS+"-damaged",raw)}catch(e){}
+  damaged="Some saved entries were damaged. "+(got.length?"I got "+got.length+(got.length===1?" entry":" entries")+" back. ":"")+"Restore your latest backup to bring back anything missing.";
+  return got;
+}
 function load(){
+  var raw=null;
   try{
-    var o=JSON.parse(localStorage.getItem(LS)||"{}"),list=Array.isArray(o)?o:(o.remote||[]),pend=Array.isArray(o)?[]:(o.pending||[]);
+    raw=localStorage.getItem(LS);
+    var o;try{o=JSON.parse(raw||"{}")||{}}catch(e){o=rescue(raw)}
+    var list=Array.isArray(o)?o:(o.remote||[]),pend=Array.isArray(o)?[]:(o.pending||[]);
     remote=list.filter(valid);
     pend.forEach(function(p){
       if(!p||!p.id)return;
       remote=remote.filter(function(x){return x.id!==p.id});
       if(p.op!=="del"&&p.rec){var r=Object.assign({id:p.id},p.rec);if(valid(r))remote.push(r)}
     });
+    remote.forEach(function(r){r.amt=Number(r.amt);if(!r.item)r.item=r.cat||"Expense"});
   }catch(e){}
+  noteSync(raw);drawSaveBar();
 }
 function putRec(rec,id){
-  id=id||"e"+Date.now().toString(36)+Math.random().toString(36).slice(2,6);
+  id=id||"e"+Date.now().toString(36)+Math.random().toString(36).slice(2,12);
   remote.push(Object.assign({id:id},rec));return id;
 }
 
@@ -875,7 +925,7 @@ function remove(id){
 }
 
 /* ---------- say it or type it ---------- */
-var UNITS="packets?|packs?|plates?|cups?|glass(?:es)?|bottles?|pieces?|pcs|kgs?|grams?|litres?|liters?|ml|dozen|items?|nos|bags?|box(?:es)?|slices?|scoops?|tablets?|kms?|minutes?|hours?";
+var UNITS="g(?! ?pay)|gms?|mg|strips?|days?(?! before)|months?|persons?|people|packets?|packs?|plates?|cups?|glass(?:es)?|bottles?|pieces?|pcs|kgs?|grams?|litres?|liters?|ml|dozen|items?|nos|bags?|box(?:es)?|slices?|scoops?|tablets?|kms?|minutes?|hours?";
 var CUR="rupees|rupee|rs|inr|bucks";
 var VERBS="bought|buy|buys|buying|got|get|gets|getting|purchased|purchase|purchasing|had|have|has|having|ate|eat|eats|eating|drank|drink|drinks|drinking|drunk|ordered|ordering|took|take|takes|taking|spent|spend|spends|spending|gave|give|gives|giving|used|using|went|go|goes|going|filled|filling|refilled|topped|booked|booking|renewed|renewing|repaired|repairing|fixed|fixing|washed|serviced|servicing|paid|pay|pays|paying|settled|donated|tipped|picked|grabbed|cooked|made|did";
 var PAYRE="upi|gpay|g pay|google pay|phonepe|phone pe|paytm|bhim|cash|credit card|debit card|card";
@@ -1002,11 +1052,20 @@ function words2num(s){
   }
   return out.join(" ");
 }
+/* "25 thousand", "2 lakh 50 thousand" and "2 thousand 500" */
+var BIGW="hundred|thousand|lakhs?|lacs?|crores?|aayiram|ayiram|laksham";
+function bigNum(s){
+  var one="(\\d[\\d,]*(?:\\.\\d+)?)\\s*("+BIGW+")\\b",val=function(n,w){return parseFloat(n.replace(/,/g,""))*(/^h/i.test(w)?100:/^(?:t|a)/i.test(w)?1000:/^c/i.test(w)?1e7:1e5)};
+  return s.replace(new RegExp(one+"(?:\\s+(?:and\\s+)?\\d[\\d,]*(?:\\.\\d+)?\\s*(?:"+BIGW+")\\b)*(?:\\s+(?:and\\s+)?\\d{3}(?![\\d,.]*\\d)(?!\\s*(?:"+UNITS+")\\b))?","gi"),function(m){
+    var t=0,left=m.replace(new RegExp(one,"gi"),function(x,n,w){t+=val(n,w);return " "}),e=left.match(/\d+/);
+    return String(Math.round((t+(e?+e[0]:0))*100)/100);
+  });
+}
 function normText(s){
-  s=words2num(s).replace(/\brs\./gi,"rs").replace(/\b\d{1,3}(?:,\d{2,3})*,\d{3}(?!\d)/g,function(m){return m.replace(/,/g,"")});
+  s=words2num(bigNum(String(s))).replace(/\b(rs|inr)\.?\s*(?=\d)/gi,"$1 ").replace(/\brs\./gi,"rs").replace(/\b\d{1,3}(?:,\d{2,3})*,\d{3}(?!\d)/g,function(m){return m.replace(/,/g,"")});
   return s.replace(/(\d+(?:\.\d+)?)k\b/gi,function(m,n){return String(parseFloat(n)*1000)});
 }
-function findAmount(s){
+function amounts(s){
   var re=/\d+(?:\.\d+)?/g,m,c=[],curRe=new RegExp("^(?:"+CUR+")\\b","i"),curBefore=new RegExp("(?:^|\\s)(?:"+CUR+")$","i"),unitRe=new RegExp("^(?:"+UNITS+")\\b","i");
   while((m=re.exec(s))){
     var after=s.slice(m.index+m[0].length).replace(/^\s+/,""),before=s.slice(0,m.index).replace(/\s+$/,"");
@@ -1015,13 +1074,60 @@ function findAmount(s){
     /* the 3 in omega 3 and the 12 in vitamin B12 are names, not prices */
     if(!isCur&&((/\bomega[\s-]*$/i.test(s.slice(0,m.index))&&/^[369]$/.test(m[0]))||(/\b[bdk]\s?$/i.test(s.slice(0,m.index))&&/^(?:[1-9]|12)$/.test(m[0]))))continue;
     var v=parseFloat(m[0]);
-    if(v>0)c.push({v:v,i:m.index,len:m[0].length,cur:isCur});
+    if(v>0)c.push({v:v,i:m.index,len:m[0].length,cur:isCur,
+      qty:!isCur&&/^\d$|^10$/.test(m[0])&&/^\p{L}/u.test(after)&&!/^(?:for|on|to|by|from|via|in|at|paid|upi|gpay|cash|card)\b/i.test(after)&&(!before||/\d$/.test(before)||new RegExp("\\b(?:and|i|"+VERBS+")$","i").test(before))});
   }
+  /* in "dolo 650 30" the last number is the price */
+  c=c.filter(function(x,n){var y=c[n+1];return x.cur||!y||/\S/.test(s.slice(x.i+x.len,y.i))});
+  return c;
+}
+function findAmount(s){
+  var c=amounts(s);
   if(!c.length)return null;
   var pool=c.filter(function(x){return x.cur});if(!pool.length)pool=c;
   return pool.reduce(function(a,b){return b.v>a.v?b:a});
 }
+/* Dates said as a date. Each is swapped for a word with no digits, so the day is never taken as the price. */
+var dayTok=[],MONS=["jan","feb","mar","apr","may","jun","jul","aug","sep","oct","nov","dec"];
+var MONW="jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?";
+function pastDate(d,m,y){
+  var t=new Date(),x,k;
+  if(!(d>=1&&d<=31))return "";
+  if(m==null){
+    for(k=0;k<3;k++){x=new Date(t.getFullYear(),t.getMonth()-k,d);if(x.getDate()===d&&x<=t)return ymd(x)}
+    return "";
+  }
+  if(!(m>=1&&m<=12))return "";
+  if(y&&y<100)y+=2000;
+  x=new Date(y||t.getFullYear(),m-1,d);
+  if(!y&&x>t)x=new Date(t.getFullYear()-1,m-1,d);
+  return x.getDate()===d&&x.getMonth()===m-1&&x<=t?ymd(x):"";
+}
+function pullDates(s){
+  var mo=function(w){return MONS.indexOf(w.slice(0,3).toLowerCase())+1},tok=function(all,d){if(!d)return all;dayTok.push(d);return " zqday"+String.fromCharCode(97+(dayTok.length-1)%26)+" "};
+  dayTok=[];
+  var yr="(?:,? (20\\d\\d))?\\b",on="(?:\\b(?:on|dated?) )?(?:the )?";
+  s=s.replace(/\b(20\d\d)-(\d\d)-(\d\d)\b/g,function(m,y,b,d){return tok(m,pastDate(+d,+b,+y))});
+  s=s.replace(/(\bon )?\b(\d{1,2})([\/-])(\d{1,2})(?:\3(\d{4}|\d{2}))?(?![\d\/-])(\s*kgs?\b| (?:kilo|litre|liter|dozen|plate|packet))?/gi,function(m,o,d,sep,b,y,u){
+    if(u||(!y&&!o&&(sep==="-"||/^(?:1\/2|1\/4|3\/4)$/.test(d+sep+b))))return m;
+    return tok(m,pastDate(+d,+b,y?+y:0));
+  });
+  s=s.replace(new RegExp("(?:\\b(?:on|dated?) (?:the )?(\\d{1,2})(?:st|nd|rd|th)?|\\b(\\d{1,2})(?:st|nd|rd|th))(?: of)? ("+MONW+")"+yr,"gi"),function(m,d,d2,w,y){return tok(m,pastDate(+(d||d2),mo(w),+y||0))});
+  s=s.replace(new RegExp(on+"\\b("+MONW+") (\\d{1,2})(?:st|nd|rd|th)?(?![\\d.,]*\\d)"+yr,"gi"),function(m,w,d,y){return tok(m,pastDate(+d,mo(w),+y||0))});
+  s=s.replace(new RegExp(on+"\\b(\\d{1,2})(?: of)? ("+MONW+")"+yr,"gi"),function(m,d,w,y){return tok(m,pastDate(+d,mo(w),+y||0))});
+  s=s.replace(/(\b(?:on|dated?) )?(\bthe )?\b(\d{1,2})(?:st|nd|rd|th)\b(?! (?:floor|hand|class|standard|std|year|sem|semester|gear|main|cross|street|anniversary|birthday|stage|phase|month|week)\b)/gi,function(m,o,t,d){return tok(m,pastDate(+d,null))});
+  s=s.replace(/\b(\d{1,2}|a|an|one|two|three|four|five|six|seven|eight|nine|ten) (day|week)s? (?:ago|back|before)\b/gi,function(m,n,u){
+    var v=/^\d/.test(n)?+n:/^an?$/i.test(n)?1:NW[n.toLowerCase()],t=new Date();
+    return tok(m,ymd(new Date(t.getFullYear(),t.getMonth(),t.getDate()-v*(/^w/i.test(u)?7:1))));
+  });
+  s=s.replace(/\b(on|last) (sun|mon|tues?|wed|thur?s?|fri|sat)\b/gi,function(m,o,w){
+    var k=DAYS.map(function(x){return x.slice(0,3)}).indexOf(w.slice(0,3).toLowerCase()),t=new Date(),n=(t.getDay()-k+7)%7;if(!n&&/last/i.test(o))n=7;
+    return tok(m,ymd(new Date(t.getFullYear(),t.getMonth(),t.getDate()-n)));
+  });
+  return s.replace(/\s+/g," ").trim();
+}
 function findDate(s){
+  var tk=/\bzqday([a-z])\b/.exec(s);if(tk)return dayTok[tk[1].charCodeAt(0)-97]||"";
   var d=new Date(),n=null,k;
   if(/\bday before yesterday\b/.test(s))n=2;
   else if(/\b(yesterday|last night)\b/.test(s))n=1;
@@ -1043,7 +1149,7 @@ function guessCat(s){
   return "Other";
 }
 var BORRE=/\b(?:borrowed|borrow|borrows|borrowing|loan|loans|lent me|lend me|lends me|lending me|udhaar|udhar)\b/;
-var BORNOT=/\b(?:repaid|repay|repaying|repayment|returned|emi|installments?|instalments?|interest)\b|\b(?:paid|pay|paying|gave|give|giving|settled|cleared)\b[^,;.]{0,30}\b(?:loans?|borrowed|udhaar|udhar)\b/;
+var BORNOT=/\b(?:loans?|udhaa?r)\b[^,;.]{0,20}\b(?:paid|gave|given|returned)\b|\blent\b(?!\s+(?:to\s+)?me\b)|\b(?:repaid|repay|repaying|repayment|returned|emi|installments?|instalments?|interest)\b|\b(?:paid|pay|paying|gave|give|giving|settled|cleared)\b[^,;.]{0,30}\b(?:loans?|borrowed|udhaar|udhar)\b/;
 var BORFAM=/\b(?:mom|mother|mum|dad|father|amma|appa|anna|akka|thambi|thangai|brother|sister|sis|uncle|aunt|aunty|parents|family|grandma|grandpa|wife|husband|cousin)\b/;
 var BORBANK=/\b(?:bank|hdfc|sbi|icici|axis|kotak|bajaj|finance|nbfc|kreditbee|moneyview|navi|slice|lazypay|personal loan|home loan|car loan|gold loan)\b/;
 var SHOPRE=/\b(?:amazon|flipkart|myntra|swiggy|zomato|blinkit|zepto|bigbasket|instamart|meesho|ajio|nykaa|dunzo)\b/;
@@ -1075,14 +1181,28 @@ function cleanBorItem(s){
   return s.slice(0,40);
 }
 var INGOTFOR=/\bgot\s+(?:rs\s*|₹\s*)?(\d[\d.]*)\s*(?:rupees|rs|inr)?\s+for\b/;
+/* "Ravi paid back 500" is money coming in; "paid back Ravi 500" is money going out. */
+var GAVEBACK=/(?:^|\s)([\p{L}.]+)\s+(?:has\s+|have\s+)?(?:(?:paid|gave|sent)\s+(?:me\s+)?back|returned|repaid)(?!\s+(?:to|my|the)\b)\s*(.*)$/u;
+var NOTWHO=/^(?:i|we|and|also|then|just|already|finally|fully|today|yesterday|now|money|amount|cash|loans?|emi|kadam|udhaa?r|bills?|rent|card|dues?|debt|have|has|had|was|were|got|half|full|it|zqday[a-z])$/;
+function paidBack(s){var m=GAVEBACK.exec(s);return !!m&&!NOTWHO.test(m[1])&&!/^(?:to|for)\b/.test(m[2])}
+var GOTMONEY=/\b(?:got|get|gets|getting)\s+(?:the\s+|my\s+|some\s+|an?\s+)?(?:money|cash|amount|advance|payment|tips?|commission|profits?|interest|dividends?|deposit|winnings|prize)\b/;
+function gotBuy(s,full){
+  var c=guessCat(s),inc=guessInCat(s),a=findAmount(full),m=/\b(?:got|gets?|getting)\s+(?:rs\s*|₹\s*)?(\d[\d.]*)/.exec(full);
+  if(GOTMONEY.test(s)||/\brent\b.*\bfrom\b/.test(s))return false;
+  if(inc==="Salary"||inc==="Refund")return false;
+  if(inc!=="Other")return /^(?:Food|Grocery|Transport|Supplements|Self care)$/.test(c)||/\b(?:gloves|hand ?wraps?|shin ?guards?|pads|shoes|bags?)\b/.test(s);
+  if(c!=="Other")return true;
+  return !(m&&a&&parseFloat(m[1])===a.v)&&!/\bback\b|\bfrom\b/.test(s);
+}
 function isIncome(s,full){
   full=full||s;
+  if(paidBack(s))return true;
   var gf=INGOTFOR.exec(full);
   var t=s.replace(/\b(?:got|been|was|were|get|getting)\s+paid\b/g," gotpaid ").replace(/\b(?:paid|pay)\s+me\b/g," paidme ");
   var strong=INSTRONG.test(s)||INGOT.test(full)||(gf&&parseFloat(gf[1])>=100),weak=/\b(?:got|get|gets|getting)\b/.test(t);
   if(!(strong||weak))return false;
   if(INNOT.test(t))return false;
-  if(!strong&&(EXPV.test(t)||SHOPRE.test(t)||/^(?:Grocery|Supplements)$/.test(guessCat(t))))return false;
+  if(!strong&&(EXPV.test(t)||SHOPRE.test(t)||gotBuy(t,full)))return false;
   return true;
 }
 function guessInCat(s){
@@ -1125,30 +1245,76 @@ function cleanItem(s){
   if(/^[\d\s]*$/.test(s))s="";
   return s.slice(0,40);
 }
+/* A credit card's own bill: money moves from cash to the card, and it isn't spending. */
+var CARDOUT=/\b(?:paid|pay|paying|settled|cleared|transferred|sent)\b/;
+function cardBillOf(s){
+  if(!cards.length)return null;
+  var low=maskCards(s.toLowerCase()),known={my:1,the:1,credit:1,bank:1},m,ok=false;
+  if(/\bdebit\b/.test(low))return null;
+  cards.forEach(function(c){cardKey(c.name).split(" ").forEach(function(w){known[w]=1})});
+  var fine=function(w){return !w||known[w]||/^(?:zqcard[a-z]|\d[\d.]*)$/.test(w)};
+  if((m=/(?:([\p{L}\p{N}.]+) )?(?:credit )?card (?:bills?|payments?|dues?|outstanding)\b/u.exec(low)))ok=fine(m[1])||/^(?:paid|pay|paying|for|of|to|on|and|settled|cleared|towards?|rs|rupees|today|yesterday|zqday[a-z])$/.test(m[1]);
+  else if(CARDOUT.test(low)&&(m=/\b(?:to|towards?|off|for|settled|cleared) ((?:[\p{L}\p{N}]+ ){0,4}?)(?:credit )?card\b(?! \p{L}*(?:bill|fee|charge))/u.exec(low)))ok=m[1].trim().split(" ").every(fine);
+  if(!ok)return null;
+  var f=findCard(low,true);
+  return {id:f?f.id:cards.length===1?cards[0].id:""};
+}
+function setCardBill(e,cb){
+  var c=cb.id&&cardOf(cb.id);
+  e.kind="cb";e.pay="Card";e.cat="Bills";e.item=(c?cardText(c):"Credit card")+" bill";delete e.unsure;
+  if(c)e.card=c.id;else delete e.card;
+}
+/* Cash already includes bank money, so taking some out at an ATM changes nothing. */
+var ATMRE=/\bwithdr(?:ew|aw|awn|awal|awed|awing)\b|\b(?:took|taken|take|got|get)\b.*\b(?:from|at)\s+(?:the\s+|an?\s+)?atm\b/;
+function isAtm(s){s=String(s||"").toLowerCase();return ATMRE.test(s)&&!/\b(?:fees?|charges?|penalty|pf|epf|received|credited)\b/.test(s)}
 function parseEntry(chunk,force){
   var a=findAmount(chunk);if(!a)return null;
   var rest=(chunk.slice(0,a.i)+" "+chunk.slice(a.i+a.len)).replace(/₹/g," ").replace(new RegExp("\\b(?:"+CUR+"|only)\\b","gi")," ");
-  var low=rest.toLowerCase(),kd=force||(isBorrow(low)?"bor":isIncome(low,chunk.toLowerCase())?"in":""),cat,item;
+  var low=rest.toLowerCase(),day=findDate(low);
+  low=low.replace(/\bzqday[a-z]\b/g," ");
+  var cb=force?null:cardBillOf(low),kd=force||(isBorrow(low)?"bor":isIncome(low.replace(/\bzqcard[a-z]\b/g," "),chunk.toLowerCase())?"in":""),cat,item;
   var cd=kd==="bor"?null:findCard(low);
   if(cd)low=cd.rest;
   if(kd==="bor"){cat=guessBorCat(low);item=cleanBorItem(low)}
   else if(kd==="in"){cat=guessInCat(low);item=cleanInItem(low)}
   else{cat=guessCat(low);item=cleanItem(low)}
+  item=item.replace(/\bzqcard[a-z]\b/g,"").replace(/\bzqcrd/g,"card").replace(/\s+/g," ").trim();
+  if(kd==="in"&&cat==="Other"&&paidBack(low)){cat="Refund";item=item.replace(/\b(?:back|returned|repaid|sent|gave)\b/g,"").replace(/\s+/g," ").trim()}
   item=item?item.charAt(0).toUpperCase()+item.slice(1):(kd==="bor"?(cat==="Card"?"Credit card":/\bloans?\b/.test(low)?"Loan":"Borrowed"):(kd==="in"&&cat==="Other"?"Income":cat));
-  var o={amt:Math.round(a.v*100)/100,item:item,cat:cat,pay:findPay(low),date:findDate(low)};
+  var o={amt:Math.round(a.v*100)/100,item:item,cat:cat,pay:findPay(low),date:day};
   if(kd)o.kind=kd;
   if(cd){o.pay="Card";o.card=cd.id}
+  if(cb)setCardBill(o,cb);else if(isAtm(low))o.atm=true;
+  if(amounts(chunk).filter(function(x){return !x.qty}).length>1)o.unsure=true;
   return o;
+}
+/* "tea 20 snacks 30 auto 50" is three things. "pulsar 150 service 800" is one. */
+function splitItems(p){
+  var c=amounts(p).filter(function(x){return !x.qty}),known=0,ok=true,seg=[],i,q,end,cur=new RegExp("^\\s*(?:"+CUR+"|only)\\b","i");
+  if(c.length<2)return [p];
+  var words=function(s){return s.toLowerCase().replace(new RegExp("\\b(?:"+CUR+"|only|for|paid|by|via|with|using|on|in|zqday[a-z]|zqcard[a-z]|"+PAYRE+"|"+VERBS+")\\b","g")," ").replace(/[^\p{L}\s]/gu," ").trim()};
+  var tail=words(p.slice(c[c.length-1].i+c[c.length-1].len)),head=words(p.slice(0,c[0].i)),front=!head&&!!tail;
+  if(!front&&(!head||tail))return [p];
+  for(i=0,q=0;i<c.length;i++){
+    if(front)end=i+1<c.length?p.slice(0,c[i+1].i).replace(new RegExp("(?:₹|\\b(?:rs|inr))\\s*$","i"),"").length:p.length;
+    else{end=c[i].i+c[i].len;var m=cur.exec(p.slice(end));if(m)end+=m[0].length;if(i===c.length-1)end=p.length}
+    seg.push(p.slice(q,end).trim());q=end;
+  }
+  seg.forEach(function(s,n){var w=words(s);if(!w||(n&&/^(?:fare|service|servicing|cover|case|repairs?|charges?|tickets?|recharge|bills?|fees?|rent|emi|days?|plan|pack|months?)\b/.test(w)))ok=false;else if(guessCat(w)!=="Other")known++});
+  return ok&&(known===seg.length||(seg.length>2&&known>=seg.length-1))?seg:[p];
 }
 function chunkText(t){
   var parts=t.split(/\s*(?:,|;|\.\s+|\band then\b|\bthen\b|\balso\b|\band\b)\s*/i).filter(function(x){return x&&x.trim()});
   var out=[],pend=[];
-  parts.forEach(function(p){if(findAmount(p)){out.push(pend.concat([p]).join(" "));pend=[]}else pend.push(p)});
+  parts=parts.reduce(function(l,p){return l.concat(splitItems(p))},[]);
+  /* "2 samosa and 1 tea 40": the 2 is how many, not a price */
+  var priced=parts.filter(function(p){return amounts(p).some(function(x){return !x.qty})}).length;
+  parts.forEach(function(p){if(priced?amounts(p).some(function(x){return !x.qty}):findAmount(p)){out.push(pend.concat([p]).join(/^\d/.test(pend[0]||"")?" and ":" "));pend=[]}else pend.push(p)});
   if(pend.length){if(out.length)out[out.length-1]+=" "+pend.join(" ");else out.push(pend.join(" "))}
   return out;
 }
 function parseRules(text,force){
-  var t=normText(fixHeard(text)),out=[];
+  var t=maskCards(normText(pullDates(fixHeard(text)))),out=[];
   chunkText(t).forEach(function(c){var e=parseEntry(c,force);if(e)out.push(e)});
   var modes=[];out.forEach(function(e){if(e.pay&&modes.indexOf(e.pay)<0)modes.push(e.pay)});
   var gd=findDate(t.toLowerCase()),base=baseDay();
@@ -1208,6 +1374,8 @@ function buildPrompt(text,force,alts){
   (cards.length?"- card: the person's credit cards are "+JSON.stringify(cards.map(function(c){return c.name}))+". When a purchase was paid with one of them, add \"card\":\"that exact name\" and use pay \"Card\". Leave card out when they did not say which card, or said debit card. Paying a card's bill is not paying by card.\n":"")+
   "- date: work out today, yesterday, weekdays and dates from today. If the note does not say which day, use "+base+(base!==today?" ("+bwd+")":"")+". Never a future date.\n"+
   (force==="in"?"- The person marked this whole note as income, so kind is \"income\" for every item.\n":force==="bor"?"- The person marked this whole note as borrowed money, so kind is \"borrowing\" for every item.\n":"")+
+  "- Taking cash out at an ATM isn't an expense or income: leave it out.\n"+
+  (cards.length?"- Paying a credit card's own bill, like \"HDFC card bill 5000\" or \"paid 3000 to HDFC credit card\", is one expense whose item is the card's name and the words card bill, like \"HDFC card bill\", with no card and pay \"\".\n":"")+
   "- If the note has no money amount, reply [].\n"+
   hearingHelp(alts)+
   "Example: \"I drank tea for 20 and spent 60 on auto, paid upi. Got my salary 5000. Borrowed 2000 from Ravi\" gives "+JSON.stringify(ex)+"\n\n"+
@@ -1217,7 +1385,7 @@ var MONTHRE=/\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|jun(?:e)?|jul
 function withBase(list,text){
   var b=baseDay();
   if(b===ymd(new Date()))return list;
-  var t=normText(fixHeard(text)).toLowerCase();
+  var t=normText(pullDates(fixHeard(text))).toLowerCase();
   if(findDate(t)||MONTHRE.test(t))return list;
   list.forEach(function(e){e.date=b});
   return list;
@@ -1326,7 +1494,7 @@ function setKind(k){
 }
 function openAdd(){
   catTouched=false;
-  openSheet("pAdd");setKind("");
+  $("#pay")._was="";openSheet("pAdd");setKind("");
   $("#date").value=baseDay();$("#say").value="";$("#amt").value="";$("#item").value="";$("#pay").value="";
   setNote("");$("#sayBtn").disabled=false;
   setTimeout(function(){if(sheet.cur==="pAdd")$("#say").focus()},30);
@@ -1340,7 +1508,8 @@ function mkSel(list,val,label,blank){
 }
 function drawSaveLabel(){
   var n=vox.rows.length,ni=vox.rows.filter(function(r){return r.kind.value==="in"}).length,nb=vox.rows.filter(function(r){return r.kind.value==="bor"}).length;
-  $("#rvSave").textContent=n>1?"Save "+n+(ni+nb===0?" expenses":ni===n?" income entries":nb===n?" borrowing entries":" entries"):(ni?"Save income":nb?"Save borrowing":"Save");
+  var nc=vox.rows.filter(function(r){return r.kind.value==="cb"}).length;
+  $("#rvSave").textContent=nc?(n>1?"Save "+n+" entries":"Save card payment"):n>1?"Save "+n+(ni+nb===0?" expenses":ni===n?" income entries":nb===n?" borrowing entries":" entries"):(ni?"Save income":nb?"Save borrowing":"Save");
 }
 function addReviewRow(box,e){
   var root=el("div","rv"),r1=el("div","r"),r2=el("div","r"),r3=el("div","r one");
@@ -1349,10 +1518,13 @@ function addReviewRow(box,e){
   var item=mkIn("text",e.item,"What it was for");item.maxLength=60;
   var inc0=!!e.kind;
   var kind=el("select","f");kind.setAttribute("aria-label","Type");
-  [["","Expense"],["in","Income"],["bor","Borrowed"]].forEach(function(q){var o=el("option",null,q[1]);o.value=q[0];kind.appendChild(o)});kind.value=e.kind||"";
+  [["","Expense"],["in","Income"],["bor","Borrowed"]].concat(cards.length?[["cb","Credit card bill"]]:[]).forEach(function(q){var o=el("option",null,q[1]);o.value=q[0];kind.appendChild(o)});kind.value=e.kind||"";
   var cat=mkSel(catsOf(e.kind),e.cat,"Category"),pay=mkSel([],"",inc0?"Received by":"Paid by"),date=mkIn("date",e.date,"Date");
   fillPay(pay,e.kind||"",payVal(e),inc0?"Received by?":"Paid by?");
-  kind.onchange=function(){var k=kind.value;fillCats(cat,k,cat.value,"Other");fillPay(pay,k,pay.value,k?"Received by?":"Paid by?");pay.setAttribute("aria-label",k?"Received by":"Paid by");drawSaveLabel()};
+  var cbNote=el("p","maybe","Moves money from your cash to this card. It isn't counted as spending.");
+  var drawKind=function(){var cb=kind.value==="cb";cat.hidden=item.hidden=cb;cbNote.hidden=!cb;pay.setAttribute("aria-label",cb?"Which card":kind.value?"Received by":"Paid by")};
+  kind.onchange=function(){var k=kind.value,g=k?"Other":guessCat(item.value.toLowerCase());fillCats(cat,k,k?cat.value:g,"Other");fillPay(pay,k,pay.value,k==="cb"?"Which card?":k?"Received by?":"Paid by?");drawKind();drawSaveLabel()};
+  if(e.kind==="cb")fillPay(pay,"cb",payVal(e),"Which card?");
   var rm=el("button","rm","Remove");rm.type="button";rm.setAttribute("aria-label","Remove this entry");
   r1.appendChild(mw);r1.appendChild(item);r2.appendChild(cat);r2.appendChild(pay);r3.appendChild(date);r3.appendChild(rm);
   root.appendChild(kind);root.appendChild(r1);
@@ -1363,6 +1535,7 @@ function addReviewRow(box,e){
   }else if(e.unsure)root.appendChild(el("p","maybe","I may have misheard this one. Please check it."));
   root.appendChild(r2);
   if(e.askCard){var ac=el("p","maybe","Which card? Pick it above to take this from its limit.");root.appendChild(ac);pay.addEventListener("change",function(){ac.hidden=pay.value!=="Card"})}
+  root.appendChild(cbNote);drawKind();
   root.appendChild(r3);
   var rec={root:root,kind:kind,amt:amt,item:item,cat:cat,pay:pay,date:date,orig:e.cat,origKind:e.kind||"",heard:e.heard||"",shown:e.item};
   rm.onclick=function(){root.remove();vox.rows=vox.rows.filter(function(x){return x!==rec});if(!vox.rows.length)closeSheet();else drawSaveLabel()};
@@ -1377,7 +1550,7 @@ function showReview(list,text){
 function goDay(date){
   $("#sd").value=date;$("#sq").value="";vm=date.slice(0,7);wk=mon(new Date(date+"T00:00:00"));setTab("hist");
 }
-function afterSave(recs,verb){
+function afterSave(recs,verb,more){
   var today=ymd(new Date()),shown=baseDay(),far=recs.filter(function(x){return x.date!==shown})[0],off=far||recs.filter(function(x){return x.date!==today})[0];
   var ni=recs.filter(function(x){return x.kind==="in"}).length,nb=recs.filter(function(x){return x.kind==="bor"}).length,msg;
   closeSheet();
@@ -1387,27 +1560,37 @@ function afterSave(recs,verb){
   else if(ni===recs.length)msg=verb+" "+(recs.length>1?recs.length+" income entries, ":"income ")+fmt(sum(recs))+(recs.length===1?" "+recs[0].item:" in total");
   else if(nb===recs.length)msg=verb+" "+(recs.length>1?recs.length+" borrowing entries, ":"borrowed ")+fmt(sum(recs))+(recs.length===1?" "+recs[0].item:" in total");
   else msg=verb+" "+recs.length+" entries"+(ni?", "+ni+" of them income":"")+(nb?(ni?" and ":", ")+nb+" borrowed":"");
-  toast(msg+(off?", on "+fmtDate(off.date):""));
+  toast(msg+(off?", on "+fmtDate(off.date):"")+(more?". "+more:""));
   askBills(recs);
 }
 function saveReview(){
-  var recs=[],fx=[],bad=false;
+  if(sheet.cur!=="pReview")return;
+  var recs=[],fx=[],bad=false,pays=[],noCard=false;
   vox.rows.forEach(function(r){
     var a=parseFloat(r.amt.value);
     if(!(a>0)){bad=true;r.amt.focus();return}
+    if(r.kind.value==="cb"){
+      if(!/^card:/.test(r.pay.value)){noCard=true;r.pay.focus();return}
+      pays.push({id:newId("p"),card:r.pay.value.slice(5),date:r.date.value||ymd(new Date()),amt:r2(a)});return;
+    }
     var rec={date:r.date.value||ymd(new Date()),item:(r.item.value.trim()||r.cat.value).slice(0,60),cat:r.cat.value,amt:Math.round(a*100)/100};
     setPay(rec,r.pay.value);
     if(r.kind.value)rec.kind=r.kind.value;
-    if(r.item.value.trim()&&(rec.cat!==r.orig||(r.kind.value||"")!==r.origKind))learnCat(rec.item,rec.kind,rec.cat);
+    if(r.item.value.trim()&&(rec.cat!==r.orig||(r.kind.value||"")!==r.origKind)&&!((r.kind.value||"")!==r.origKind&&rec.cat==="Other"))learnCat(rec.item,rec.kind,rec.cat);
     if(r.heard&&r.item.value.trim())fx.push([r.heard,r.shown,r.item.value]);
     recs.push(rec);
   });
-  if(bad||!recs.length){setNote("Enter an amount above 0 for each entry.",true);return}
+  if(noCard){setNote("Pick which card you paid.",true);return}
+  if(bad||!(recs.length+pays.length)){setNote("Enter an amount above 0 for each entry.",true);return}
   fx.forEach(function(f){learnFix(f[0],f[1],f[2])});
+  var said=pays.map(function(p){return fmt(p.amt)+" paid on "+cardText(cardOf(p.card))}).join(", ");
+  if(pays.length){cardPays=cardPays.concat(pays);saveWallet()}
+  if(!recs.length){closeSheet();render();toast(said,"Undo",function(){var gone=pays.map(function(p){return p.id});cardPays=cardPays.filter(function(p){return gone.indexOf(p.id)<0});saveWallet();render()});return}
   recs.forEach(function(r){putRec(r)});save();
-  afterSave(recs,"Saved");
+  afterSave(recs,"Saved",said);
 }
 function addManual(){
+  if(sheet.cur!=="pAdd")return;
   var amt=parseFloat($("#amt").value),item=$("#item").value.trim(),cat=$("#cat").value,date=$("#date").value||ymd(new Date());
   if(!(amt>0)){setNote("Enter an amount above 0.",true);$("#amt").focus();return}
   var rec={date:date,item:(item||cat).slice(0,60),cat:cat,amt:Math.round(amt*100)/100},pay=$("#pay").value;
@@ -1425,14 +1608,18 @@ async function readNote(text,alts){
   else{openSheet("pVoice");setVoiceUi("reading",text)}
   var list=[];
   try{list=await parseNote(text,typed?addKind:"",alts)}catch(e){list=[]}
+  var atm=isAtm(text),all=list.length;
+  list=list.filter(function(e){return e.kind==="cb"||!(e.atm||(e.kind!=="in"&&isAtm(e.item))||(atm&&all===1))});
+  atm=atm&&list.length<Math.max(all,1);
+  var atmMsg=/\bcredit card\b/.test(text.toLowerCase())||(cards.length&&findCard(text.toLowerCase()))?"Cash taken on a credit card isn't spending. Change your cash and that card's used amount instead.":"Taking cash from an ATM isn't spending, and your cash here already includes bank money. Nothing to save.";
   applyFixes(list);applyLearned(list);otherAmounts(list,alts);
   vox.busy=false;
   if(!sheet.cur)return;
   $("#sayBtn").disabled=false;
-  if(list.length){showReview(list,text)}
+  if(list.length){showReview(list,text);if(atm)setNote("I left out the ATM cash, because it isn't spending.")}
   else{
     if(!typed)openAdd();
-    $("#say").value=text;setNote("I couldn’t find an amount in that. Change the words, or enter it below.",true);
+    $("#say").value=text;setNote(atm?atmMsg:"I couldn’t find an amount in that. Change the words, or enter it below.",!atm);
   }
 }
 function nativeDict(){
@@ -1609,8 +1796,9 @@ function exportCsv(){
 }
 function backupFile(){
   var rows=sortedRows();
-  if(!rows.length&&!bills.length&&!cards.length&&!cash){say("Nothing to back up yet.");return}
-  var json=JSON.stringify({app:"daily-expense-tracker",version:1,saved:new Date().toISOString(),count:rows.length,entries:rows,budgets:testOn?{}:budgets,learned:learned,sure:Object.keys(sure),heard:fixes,bills:{list:bills,no:billNo},wallet:{cash:cash,cards:cards,pays:cardPays}},null,1);
+  var own=ownBud();
+  if(!rows.length&&!bills.length&&!cards.length&&!cash&&!Object.keys(own).length){say("Nothing to back up yet.");return}
+  var json=JSON.stringify({app:"daily-expense-tracker",version:1,saved:new Date().toISOString(),count:rows.length,entries:rows,budgets:own,learned:learned,sure:Object.keys(sure),heard:fixes,bills:{list:bills,no:billNo},wallet:{cash:cash,cards:cards,pays:cardPays}},null,1);
   saveFile("expenses-backup-"+ymd(new Date())+".json","application/json",json,{web:"Backup saved",app:"Backup ready. Keep the file somewhere safe."});
 }
 function parseCsv(t){
@@ -1653,23 +1841,33 @@ function cleanRec(r){
 }
 function mergeList(list){
   var k=function(r){return [r.date,r.cat,r.item.toLowerCase(),r.amt,r.pay||"",r.kind||""].join("|")};
-  var ids={},have={},seen={},added=0,skipped=0,bad=0;
-  remote.forEach(function(r){ids[r.id]=1;var x=k(r);have[x]=(have[x]||0)+1});
+  var ids={},file={},have={},rest=[],added=0,skipped=0,bad=0,fixed=0;
+  remote.forEach(function(r){ids[r.id]=1});
+  /* Entries with the same id are the same entry. Only what is left over is compared by what it says. */
   list.forEach(function(raw){
     var r=cleanRec(raw);
     if(!r){bad++;return}
-    var x=k(r);
-    if(r.id&&ids[r.id]){if(have[x]>0)have[x]--;skipped++;return}
-    seen[x]=(seen[x]||0)+1;
-    if(seen[x]<=(have[x]||0)){skipped++;return}
+    if(r.id&&ids[r.id]){file[r.id]=1;skipped++;return}
+    rest.push(r);
+  });
+  remote.forEach(function(r){if(!file[r.id]){var x=k(r);(have[x]=have[x]||[]).push(r)}});
+  rest.forEach(function(r){
+    var pool=have[k(r)]||[],at=-1;
+    pool.forEach(function(p,i){if((p.card||"")===(r.card||"")&&at<0)at=i});
+    if(at<0)pool.forEach(function(p,i){if((!p.card||!r.card)&&at<0)at=i});
+    if(at>=0){
+      var p=pool.splice(at,1)[0];skipped++;
+      if(!p.card&&r.card){p.card=r.card;fixed++}
+      return;
+    }
     var id=r.id&&!ids[r.id]?r.id:"";
     var nr={date:r.date,item:r.item,cat:r.cat,amt:r.amt,pay:r.pay};
     if(r.kind)nr.kind=r.kind;
     if(r.card)nr.card=r.card;
-    putRec(nr,id||undefined);
+    ids[putRec(nr,id||undefined)]=1;
     added++;
   });
-  return {added:added,skipped:skipped,bad:bad};
+  return {added:added,skipped:skipped,bad:bad,fixed:fixed};
 }
 function restoreText(txt){
   var list=null,keep=null;cardMap={};
@@ -1677,7 +1875,7 @@ function restoreText(txt){
   catch(e){list=csvList(parseCsv(txt));keep=mergeWallet(null)}
   if(!Array.isArray(list)){say("That file isn’t an expense backup.");toast("That file isn’t an expense backup");return}
   var r=mergeList(list);
-  if(r.added)save();
+  if(r.added||r.fixed)save();
   if(keep)keep.done();
   render();
   var m=r.added?("Restored "+r.added+(r.added===1?" entry":" entries")):keep&&keep.added?"Restored your cash and cards":"Nothing new in that file";
@@ -1709,12 +1907,17 @@ function loadBud(){
   if(testOn){try{if(!localStorage.getItem(budKey()))localStorage.setItem(budKey(),JSON.stringify({"2026-11":{total:27000,cats:{Food:5000}}}))}catch(e){}}
   try{var o=JSON.parse(localStorage.getItem(budKey())||"{}");if(o&&typeof o==="object"&&!Array.isArray(o))Object.keys(o).forEach(function(k){var b=/^\d{4}-\d{2}$/.test(k)&&cleanBud(o[k]);if(b)budgets[k]=b})}catch(e){}
 }
-function saveBud(){try{localStorage.setItem(budKey(),JSON.stringify(budgets))}catch(e){}}
+function saveBud(){put(budKey(),JSON.stringify(budgets))}
+/* Your own budgets, also while test mode is showing the sample ones. */
+function ownBud(){
+  if(!testOn)return budgets;
+  var out={};try{var o=JSON.parse(localStorage.getItem(LB)||"{}")||{};Object.keys(o).forEach(function(k){var b=/^\d{4}-\d{2}$/.test(k)&&cleanBud(o[k]);if(b)out[k]=b})}catch(e){}
+  return out;
+}
 function mergeBud(o){
-  if(testOn)return;
   if(!o||typeof o!=="object"||Array.isArray(o))return;
-  var n=0;Object.keys(o).forEach(function(k){if(!/^\d{4}-\d{2}$/.test(k)||budgets[k])return;var b=cleanBud(o[k]);if(b){budgets[k]=b;n++}});
-  if(n){saveBud();render()}
+  var own=ownBud(),n=0;Object.keys(o).forEach(function(k){if(!/^\d{4}-\d{2}$/.test(k)||own[k])return;var b=cleanBud(o[k]);if(b){own[k]=b;n++}});
+  if(n){put(LB,JSON.stringify(own));render()}
 }
 function curM(){return ymd(new Date()).slice(0,7)}
 function addMonth(k,n){var p=k.split("-");return ymd(new Date(+p[0],+p[1]-1+n,1)).slice(0,7)}
@@ -2198,20 +2401,36 @@ function cleanBill(b){
   var item=String(b.item||"").trim().slice(0,60),amt=Math.round(Number(b.amt)*100)/100,day=Math.round(Number(b.day));
   if(!item||!(day>=1&&day<=31)||!/^\d{4}-\d{2}$/.test(String(b.first||"")))return null;
   return {id:String(b.id||newBillId()),item:item,amt:amt>0&&isFinite(amt)?amt:0,pay:PAYS.indexOf(b.pay)>=0?b.pay:"",card:cardId(b.card),day:day,vary:!!b.vary,first:b.first,
-    from:/^\d{4}-\d{2}-\d{2}$/.test(String(b.from||""))?b.from:"",skip:(Array.isArray(b.skip)?b.skip:[]).filter(function(m){return /^\d{4}-\d{2}$/.test(m)})};
+    from:/^\d{4}-\d{2}-\d{2}$/.test(String(b.from||""))?b.from:"",skip:(Array.isArray(b.skip)?b.skip:[]).filter(function(m){return /^\d{4}-\d{2}$/.test(m)}),
+    seen:Array.isArray(b.seen)?b.seen.map(String):null};
+}
+/* Entries of this bill on one day. The ones already there when a reminder starts don't count towards it. */
+function sameDay(item,date){var k=billKey(item);return remote.filter(function(i){return !i.kind&&i.date===date&&billKey(i.item)===k}).map(function(i){return i.id})}
+function oldBills(){bills.forEach(function(b){if(!b.seen)b.seen=b.from?sameDay(b.item,b.from):[]})}
+/* The credit card a reminder is for, if it is for a card's own bill. */
+function billCard(b){
+  if(!cards.length)return null;
+  var k=cardKey(billKey(b.item)),c=cards.filter(function(x){return cardKey(x.name)===k})[0],cb=c?null:cardBillOf(b.item);
+  return c||(cb&&cb.id&&cardOf(cb.id))||null;
+}
+/* A 20 rupee water bottle doesn't pay a 450 rupee water bill. */
+function paysBill(i,b){
+  var bl=i.cat==="Bills";
+  return b.vary||!b.amt?bl:i.amt>=b.amt*.5&&(bl||i.amt<=b.amt*2);
 }
 function newBillId(){return "b"+Date.now().toString(36)+Math.random().toString(36).slice(2,6)}
 function loadBills(){
   bills=[];billNo=[];
   try{var o=JSON.parse(localStorage.getItem(LM)||"{}");bills=(o.list||[]).map(cleanBill).filter(Boolean);billNo=(o.no||[]).map(String)}catch(e){}
+  oldBills();
 }
-function saveBills(){try{localStorage.setItem(LM,JSON.stringify({list:bills,no:billNo.slice(-200)}))}catch(e){}}
+function saveBills(){put(LM,JSON.stringify({list:bills,no:billNo.slice(-200)}))}
 function findBill(item){var k=billKey(item);return bills.filter(function(b){return billKey(b.item)===k})[0]||null}
 function mergeBills(o){
   if(!o||typeof o!=="object")return;
-  (Array.isArray(o.list)?o.list:[]).forEach(function(x){var b=cleanBill(x);if(b&&!findBill(b.item))bills.push(b)});
+  (Array.isArray(o.list)?o.list:[]).forEach(function(x){var b=cleanBill(x);if(b&&!findBill(b.item)){if(cardMap[b.card])b.card=cardMap[b.card];bills.push(b)}});
   (Array.isArray(o.no)?o.no:[]).forEach(function(k){k=String(k);if(billNo.indexOf(k)<0)billNo.push(k)});
-  saveBills();render();
+  oldBills();saveBills();render();
 }
 function dueDate(m,day){return m+"-"+pad(Math.min(day,daysIn(m)))}
 function shiftDay(d,n){return ymd(new Date(+d.slice(0,4),+d.slice(5,7)-1,+d.slice(8,10)+n))}
@@ -2219,7 +2438,8 @@ function dayGap(a,b){return Math.round((new Date(b+"T00:00:00")-new Date(a+"T00:
 /* Each month's bill takes one entry, dated from 10 days before it is due until the next one is due. */
 function billState(b){
   var today=ymd(new Date()),k=billKey(b.item),m=b.first,last="",paid="",n;
-  var es=remote.filter(function(i){return !i.kind&&i.date>b.from&&billKey(i.item)===k}).map(function(i){return i.date}).sort();
+  var bc=billCard(b),after=function(i){return i.date>b.from||(i.date===b.from&&!!b.seen&&b.seen.indexOf(i.id)<0)};
+  var es=remote.filter(function(i){return !i.kind&&after(i)&&billKey(i.item)===k&&paysBill(i,b)}).concat(bc?cardPays.filter(function(p){return p.card===bc.id&&after(p)}):[]).map(function(i){return i.date}).sort();
   for(n=0;n<600;n++){
     var due=dueDate(m,b.day),next=dueDate(addMonth(m,1),b.day),lo=shiftDay(due,-10),done=b.skip.indexOf(m)>=0;
     if(!done){
@@ -2254,7 +2474,15 @@ function renderBills(){
   $("#billAll").hidden=!billAll&&all.length===soon.length;
   $("#billAll").textContent=billAll?"Show less":"All bills ("+all.length+")";
 }
+var payAt=-9999;
 function payBill(b){
+  if(performance.now()-payAt<800)return; /* a double tap is one payment */
+  payAt=performance.now();
+  var bc=billCard(b);
+  if(bc){
+    if(b.vary||!b.amt){openCard(bc);setNote("Enter what you paid, then tap Bill paid.");setTimeout(function(){if(sheet.cur==="pCard")$("#cdPay").focus()},60);return}
+    payCard(bc,b.amt);return;
+  }
   if(b.vary||!b.amt){
     openAdd();$("#item").value=b.item;$("#cat").value="Bills";catTouched=true;$("#pay").value=payVal(b);$("#date").value=ymd(new Date());
     setNote("Enter this month's amount for "+b.item+".");
@@ -2284,7 +2512,7 @@ function firstMonth(day,entry){
   return dueDate(cm,day)>=ymd(new Date())?cm:addMonth(cm,1);
 }
 function openBill(b,entry){
-  billEd={b:b,entry:entry||null};
+  billEd={b:b,entry:entry||null,at:entry?performance.now():-9999};
   openSheet("pBill");setNote("");
   hideToast();
   var src=b||entry||{item:"",amt:"",day:new Date().getDate()};
@@ -2311,6 +2539,7 @@ function drawBillNext(){
   }
 }
 function saveBill(){
+  if(sheet.cur!=="pBill"||performance.now()-billEd.at<500)return; /* the second half of a double tap on Add */
   var name=$("#blName").value.trim(),amt=Math.round(parseFloat($("#blAmt").value)*100)/100,day=+$("#blDay").value,vary=$("#blVar").checked,b=billEd.b,en=billEd.entry;
   if(!name){setNote("Enter the name of the bill.",true);$("#blName").focus();return}
   if(!(amt>0)){if(vary)amt=0;else{setNote("Enter an amount above 0, or tick that it changes every month.",true);$("#blAmt").focus();return}}
@@ -2318,10 +2547,11 @@ function saveBill(){
   if(same&&same!==b){setNote("You already have a reminder for "+same.item+".",true);return}
   if(b){
     var st=billState(b);
-    if(day!==b.day||billKey(name)!==billKey(b.item)){b.first=st.m;if(st.last)b.from=st.last}
+    if(day!==b.day||billKey(name)!==billKey(b.item)){b.first=st.m;if(st.last){b.from=st.last;b.seen=sameDay(b.item,st.last)}}
     b.item=name;b.amt=amt;b.day=day;b.vary=vary;
   }else{
-    b={id:newBillId(),item:name,amt:amt,pay:(en&&en.pay)||"",card:(en&&en.card)||"",day:day,vary:vary,first:firstMonth(day,en),from:en?en.date:"",skip:[]};
+    b={id:newBillId(),item:name,amt:amt,pay:(en&&en.pay)||"",card:(en&&en.card)||"",day:day,vary:vary,first:firstMonth(day,en),from:en?en.date:shiftDay(ymd(new Date()),-1),skip:[]};
+    b.seen=sameDay(name,b.from);
     bills.push(b);
     billNo=billNo.filter(function(k){return k!==billKey(name)});
   }
@@ -2370,19 +2600,38 @@ function setPay(rec,v){
   else if(v)rec.pay=v;
 }
 function fillPay(sel,kind,val,blank){
+  if(kind==="bor"&&/^card:/.test(val))sel._was=val;
+  else if(val==="Card"&&sel._was){val=sel._was;sel._was=""}
   sel.textContent="";
   var add=function(v,t){var o=el("option",null,t);o.value=v;sel.appendChild(o)};
   add("",blank);
+  if(kind==="cb"){cards.forEach(function(c){add("card:"+c.id,cardText(c))});sel.value=val||"";if(sel.selectedIndex<0)sel.value=cards.length===1?"card:"+cards[0].id:"";return}
   PAYS.forEach(function(p){
     if(p==="Card"&&cards.length&&kind!=="bor"){cards.forEach(function(c){add("card:"+c.id,cardText(c))});add("Card","Debit card")}
     else add(p,p);
   });
   sel.value=val||"";if(sel.selectedIndex<0)sel.value=/^card:/.test(val)?"Card":"";
 }
-function cardKey(n){return String(n).toLowerCase().replace(/[^\p{L}\s]/gu," ").replace(/\b(?:credit|card|bank|the|my)\b/g," ").replace(/\s+/g," ").trim()}
+function cardKey(n){return String(n).toLowerCase().replace(/[^\p{L}\p{N}\s]/gu," ").replace(/\b(?:credit|card|bank|the|my)\b/g," ").replace(/\s+/g," ").trim()}
 /* The credit card named in a note, and the note with that name taken out so it doesn't end up in the item. */
-function findCard(low){
-  if(!cards.length||/\bdebit\b/.test(low)||CARDBILL.test(low))return null;
+/* Names of your cards are swapped for a word with no meaning of its own, so "SBI Cashback" isn't cashback and "HDFC 5678" isn't a price.
+   A birthday, SIM or metro card is a thing you buy, not a way to pay. */
+var THINGCARD=/\b(birthday|greetings?|wedding|invitation|sim|metro|gift|visiting|business|id|identity|pan|aadhaa?r|ration|memory|sd|graphics?|score|report|post|playing|smart|travel|bus|health|library|gate|key|access|photo|scratch|flash|new year|christmas) card(s?)\b(?! (?:bill|payment|due)s?\b)/gi;
+function maskCards(s){
+  var ks=cards.map(function(c,i){return {k:cardKey(c.name),i:i}}).filter(function(x){return x.k&&x.i<26}).sort(function(a,b){return b.k.length-a.k.length});
+  ks.forEach(function(x){
+    s=s.replace(new RegExp("(?<![\\p{L}\\p{N}])"+x.k+"(?![\\p{L}\\p{N}])(?: bank)?( (?:credit )?card(?![\\p{L}]))?","giu"),function(m,cd,at,all){
+      if(!cd&&!(/\b(?:by|with|using|via)(?: my| the)? $/i.test(all.slice(0,at))&&!/^(?:g ?pay|google pay|phone ?pe|paytm|bhim|upi|cash)$/.test(x.k)))return m;
+      return "zqcard"+String.fromCharCode(97+x.i)+" card";
+    });
+  });
+  return s.replace(THINGCARD,"$1 zqcrd$2");
+}
+function findCard(low,bill){
+  if(!cards.length||/\bdebit\b/.test(low)||(!bill&&CARDBILL.test(low)))return null;
+  low=maskCards(low);
+  var tk=/\bzqcard([a-z]) card\b/.exec(low),tc=tk&&cards[tk[1].charCodeAt(0)-97];
+  if(tc)return {id:tc.id,rest:low.slice(0,tk.index)+"card"+low.slice(tk.index+tk[0].length)};
   var said=/\bcard\b/.test(low),p=findPay(low),best=null,words={};
   if(p&&p!=="Card")return null;
   var find=function(c,k){
@@ -2399,8 +2648,11 @@ function findCard(low){
 /* "Paid by card" with one card on file means that card; with more, the check screen asks. */
 function settleCards(list,text){
   if(!cards.length)return list;
-  var t=normText(fixHeard(text)).toLowerCase(),f=findCard(t),debit=/\bdebit\b/.test(t);
+  var t=normText(pullDates(fixHeard(text))).toLowerCase(),f=findCard(t),debit=/\bdebit\b/.test(t);
   list.forEach(function(e){
+    if(e.kind==="cb")return;
+    var cb=e.kind?null:cardBillOf(list.length===1?t:e.item);
+    if(cb){setCardBill(e,cb);return}
     if(e.kind==="bor"||e.card)return;
     if(!e.kind&&CARDBILL.test(e.item.toLowerCase())){if(e.pay==="Card")e.pay="";return}
     if(e.pay&&e.pay!=="Card")return;
@@ -2420,7 +2672,7 @@ function loadWallet(){
   cash=null;cards=[];cardPays=[];
   try{var o=JSON.parse(localStorage.getItem(LW)||"{}");cash=cleanCash(o.cash);cards=(o.cards||[]).map(cleanCard).filter(Boolean);cardPays=(o.pays||[]).map(cleanPay).filter(Boolean)}catch(e){}
 }
-function saveWallet(){try{localStorage.setItem(LW,JSON.stringify({cash:cash,cards:cards,pays:cardPays}))}catch(e){}}
+function saveWallet(){put(LW,JSON.stringify({cash:cash,cards:cards,pays:cardPays}))}
 function cashFlow(){return remote.reduce(function(s,i){return i.card?s:s+(i.kind?i.amt:-i.amt)},0)-sum(cardPays)}
 function cashNow(){return r2((cash?cash.base:0)+cashFlow())}
 function cardFlow(id){return remote.reduce(function(s,i){return i.card===id?s+(i.kind?-i.amt:i.amt):s},0)-sum(cardPays.filter(function(p){return p.card===id}))}
@@ -2495,7 +2747,7 @@ function openCard(c){
   cardEd=c;openSheet("pCard");setNote("");hideToast();
   $("#cdTitle").textContent=c?cardText(c):"Add a credit card";
   $("#cdName").value=c?c.name:"";$("#cdLimit").value=c?c.limit:"";$("#cdUsed").value=c?cardUsed(c):"";$("#cdPay").value="";
-  $("#cdSave").textContent=c?"Save":"Add card";$("#cdMore").hidden=!c;
+  $("#cdSave").textContent=c?"Save":"Add card";$("#cdMore").hidden=!c;drawPays(c);
   if(!c)setTimeout(function(){if(sheet.cur==="pCard")$("#cdName").focus()},30);
 }
 function saveCard(){
@@ -2512,9 +2764,23 @@ function saveCard(){
 function paidCard(){
   var c=cardEd,a=r2(parseFloat($("#cdPay").value));
   if(!(a>0)){setNote("Enter how much you paid.",true);$("#cdPay").focus();return}
+  closeSheet();payCard(c,a);
+}
+function payCard(c,a){
   var p={id:newId("p"),card:c.id,date:ymd(new Date()),amt:a};
-  cardPays.push(p);saveWallet();closeSheet();render();
+  cardPays.push(p);saveWallet();render();
   toast(fmt(a)+" paid on "+cardText(c),"Undo",function(){cardPays=cardPays.filter(function(x){return x.id!==p.id});saveWallet();render()});
+}
+/* Payments made on this card, so a wrong one can be taken back later. */
+function drawPays(c){
+  var box=$("#cdPays"),l=c?cardPays.filter(function(p){return p.card===c.id}).sort(function(a,b){return a.date<b.date?1:a.date>b.date?-1:0}).slice(0,3):[];
+  box.textContent="";box.hidden=!l.length;
+  if(l.length)box.appendChild(el("p","fl","Last bill payments"));
+  l.forEach(function(p){
+    var r=el("div","kr"),b=el("button","lnk","Remove");b.type="button";b.setAttribute("aria-label","Remove payment of "+fmt(p.amt));
+    r.appendChild(el("span",null,fmt(p.amt)+(p.date?", "+dayMon(p.date):"")));r.appendChild(b);box.appendChild(r);
+    b.onclick=function(){cardPays=cardPays.filter(function(x){return x.id!==p.id});saveWallet();closeSheet();render();toast("Removed "+fmt(p.amt)+" payment","Undo",function(){cardPays.push(p);saveWallet();render()})};
+  });
 }
 function delCard(){
   var c=cardEd,at=cards.indexOf(c);cards=cards.filter(function(x){return x!==c});saveWallet();closeSheet();render();
@@ -2572,9 +2838,11 @@ $("#restFile").onchange=function(){var f=this.files&&this.files[0];if(f)readBack
 $("#exp").hidden=$("#bak").hidden=!!window.claude;
 $("#rest").hidden=!!window.claude;
 if(window.claude&&claude.use)claude.use("downloads").then(function(dl){if(dl)$("#exp").hidden=$("#bak").hidden=false}).catch(function(){});
-loadBud();loadLearned();loadFixes();loadWallet();loadBills();load();render();
+loadBud();loadLearned();loadFixes();loadWallet();load();loadBills();render();
 wireReport();wireBills();wireWallet();wireMenu();
 $("#testOff").onclick=function(){setTest(false)};
+$("#saveBtn").onclick=function(){if(saveBad){backupFile();return}damaged="";drawSaveBar()};
+window.addEventListener("storage",function(e){if(!e.key||/^expense-tracker-/.test(e.key))pullOther()});
 try{var h=location.hash.replace("#","");if(h==="history")setTab("hist");else if(h==="insights")setTab("ins")}catch(e){}
 setMicUi(false);
 initVoice();
